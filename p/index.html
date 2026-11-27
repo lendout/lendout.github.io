@@ -4,9 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <!-- No network, provably: every fetch-like directive falls back to 'none'.
-     Only inline script/style (this file) may run. Links (sms:, wa.me, mailto:)
-     are navigation, not requests, and stay in the user's hands. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+     Only inline script/style (this file) may run. Links (sms:, wa.me) are
+     navigation, not requests, and stay in the user's hands. base-uri and
+     form-action are not covered by default-src, so they are closed by name. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
 <meta name="color-scheme" content="light dark">
 <title>Stvrzenka</title>
 <style>
@@ -113,6 +115,19 @@
 </main>
 
 <script>
+// ES5 on purpose, and separate from the script below: if that one cannot even
+// be parsed (a very old browser) or stops on something unforeseen, the "…"
+// card must not stay up forever.
+function lendoutStuck() {
+  var loading = document.getElementById("loading");
+  if (loading.hidden) return;
+  loading.className = "card error";
+  loading.textContent = "Stvrzenku se tady nepodařilo otevřít. Zkus jiný prohlížeč, nebo odpověz rovnou ve vlákně. / " +
+    "The receipt could not be opened here. Try another browser, or just reply in the thread.";
+}
+setTimeout(lendoutStuck, 4000);
+</script>
+<script>
 "use strict";
 (async function () {
   const CS = {
@@ -123,7 +138,7 @@
     panelAck: "Odešli potvrzení jako zprávu:",
     panelNack: "Odešli nesouhlas jako zprávu:",
     msgAck: "Potvrzuji převzetí", msgNack: "Tohle nesedí",
-    sms: "Poslat SMS / iMessage", whatsapp: "Poslat přes WhatsApp", mail: "Poslat e-mailem",
+    sms: "Poslat SMS / iMessage", whatsapp: "Poslat přes WhatsApp",
     copy: "Zkopírovat odpověď", copied: "Zkopírováno — vlož ji do vlákna, kde ti přišel odkaz.",
     hint: "Nejlepší je odpovědět přímo ve vlákně, kde ti odkaz přišel — zpráva pak zůstane u vás obou.",
     footer: "Tato stránka nic neodesílá. Obsah jede přímo v odkazu a zůstává mezi vámi.",
@@ -141,7 +156,7 @@
     panelAck: "Send the confirmation as a message:",
     panelNack: "Send your objection as a message:",
     msgAck: "Confirming pickup", msgNack: "Something's off",
-    sms: "Send SMS / iMessage", whatsapp: "Send via WhatsApp", mail: "Send by e-mail",
+    sms: "Send SMS / iMessage", whatsapp: "Send via WhatsApp",
     copy: "Copy the reply", copied: "Copied — paste it into the thread where the link arrived.",
     hint: "Best is to reply in the thread where this link arrived — the message stays with both of you.",
     footer: "This page sends nothing anywhere. The content travels inside the link and stays between you.",
@@ -159,7 +174,7 @@
     panelAck: "Sende die Bestätigung als Nachricht:",
     panelNack: "Sende deinen Einwand als Nachricht:",
     msgAck: "Ich bestätige den Erhalt", msgNack: "Das stimmt nicht",
-    sms: "Per SMS / iMessage senden", whatsapp: "Per WhatsApp senden", mail: "Per E-Mail senden",
+    sms: "Per SMS / iMessage senden", whatsapp: "Per WhatsApp senden",
     copy: "Antwort kopieren", copied: "Kopiert — füge sie in den Chat ein, in dem der Link kam.",
     hint: "Am besten antwortest du direkt im Chat, in dem der Link kam — dann bleibt die Nachricht bei euch beiden.",
     footer: "Diese Seite sendet nichts. Der Inhalt steckt im Link selbst und bleibt zwischen euch.",
@@ -177,7 +192,7 @@
     panelAck: "Envoie la confirmation par message :",
     panelNack: "Envoie ton objection par message :",
     msgAck: "Je confirme la réception", msgNack: "Ce n'est pas ça",
-    sms: "Envoyer par SMS / iMessage", whatsapp: "Envoyer via WhatsApp", mail: "Envoyer par e-mail",
+    sms: "Envoyer par SMS / iMessage", whatsapp: "Envoyer via WhatsApp",
     copy: "Copier la réponse", copied: "Copié — colle-la dans la conversation où le lien est arrivé.",
     hint: "Le mieux est de répondre dans la conversation où le lien est arrivé — le message reste chez vous deux.",
     footer: "Cette page n'envoie rien. Le contenu voyage dans le lien et reste entre vous.",
@@ -198,6 +213,59 @@
   const ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
   const TOP_KEYS = ["a","b","c","d","g","i","l","m","u","v"];
   const ITEM_KEYS = ["n","q","t"];
+  const has = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
+  const isObject = (o) => o !== null && typeof o === "object" && !Array.isArray(o);
+
+  // The app's canonical form, mirrored (ReceiptCanonicalizer.swift): keys in the
+  // order above, no whitespace, only the escapes below, integers and strings.
+  // Returns null for a value the app could not have written.
+  function jsonString(s) {
+    let out = '"';
+    for (const ch of s) {
+      const cp = ch.codePointAt(0);
+      if (ch === '"') out += '\\"';
+      else if (ch === "\\") out += "\\\\";
+      else if (cp === 0x08) out += "\\b";
+      else if (cp === 0x09) out += "\\t";
+      else if (cp === 0x0a) out += "\\n";
+      else if (cp === 0x0c) out += "\\f";
+      else if (cp === 0x0d) out += "\\r";
+      else if (cp < 0x20) out += "\\u" + cp.toString(16).padStart(4, "0");
+      else out += ch;
+    }
+    return out + '"';
+  }
+  function canonicalField(obj, key) {
+    if (key === "q" || key === "v")
+      return Number.isSafeInteger(obj[key]) ? `"${key}":${obj[key]}` : null;
+    return typeof obj[key] === "string" ? `"${key}":${jsonString(obj[key])}` : null;
+  }
+  function canonicalObject(obj, keys, nested) {
+    const parts = [];
+    for (const key of keys) {
+      if (!has(obj, key)) continue;
+      const part = nested && key === "i" ? nested(obj.i) : canonicalField(obj, key);
+      if (part === null) return null;
+      parts.push(part);
+    }
+    return "{" + parts.join(",") + "}";
+  }
+  function canonicalItems(items) {
+    if (!Array.isArray(items)) return null;
+    const parts = [];
+    for (const item of items) {
+      const part = isObject(item) ? canonicalObject(item, ITEM_KEYS) : null;
+      if (part === null) return null;
+      parts.push(part);
+    }
+    return `"i":[${parts.join(",")}]`;
+  }
+  const canonicalJSON = (payload) => canonicalObject(payload, TOP_KEYS, canonicalItems);
+  function sameBytes(a, b) {
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+    return true;
+  }
 
   function b64urlDecode(s) {
     s = s.replace(/-/g, "+").replace(/_/g, "/");
@@ -276,7 +344,9 @@
     fail(preError("errBadLink")); return;
   }
 
-  const lang = Object.hasOwn(DICTS, payload.g) ? payload.g : "cs";
+  if (!isObject(payload)) { fail(preError("errBadLink")); return; }
+
+  const lang = typeof payload.g === "string" && has(DICTS, payload.g) ? payload.g : "cs";
   const T = DICTS[lang];
   document.documentElement.lang = lang;
   document.title = T.title;
@@ -285,12 +355,22 @@
   // keys we don't know would render incompletely — show only the code instead.
   const unknownTop = Object.keys(payload).some((k) => !TOP_KEYS.includes(k));
   const unknownItem = Array.isArray(payload.i) &&
-    payload.i.some((it) => Object.keys(it).some((k) => !ITEM_KEYS.includes(k)));
-  if (payload.v !== 1 || unknownTop || unknownItem ||
-      typeof payload.b !== "string" || typeof payload.l !== "string" ||
-      typeof payload.d !== "string" || !Array.isArray(payload.i) ||
-      ("a" in payload && typeof payload.a !== "string")) {
+    payload.i.some((it) => isObject(it) && Object.keys(it).some((k) => !ITEM_KEYS.includes(k)));
+  if (payload.v !== 1 || unknownTop || unknownItem) {
     fail(`${T.errVersion} ${code}`);
+    return;
+  }
+
+  // Same invariant, the other way round: the bytes must be exactly what this
+  // parsed payload serializes to. JSON.parse keeps only the LAST of duplicate
+  // keys, so `"m":"…","m":""` would hash a note it never shows; the same goes
+  // for anything else the app's writer cannot produce. Such a link shows nothing.
+  const again = canonicalJSON(payload);
+  const complete = typeof payload.b === "string" && typeof payload.l === "string" &&
+    typeof payload.d === "string" && Array.isArray(payload.i) &&
+    payload.i.every((it) => isObject(it) && typeof it.t === "string" && Number.isSafeInteger(it.q));
+  if (again === null || !complete || !sameBytes(new TextEncoder().encode(again), canonical)) {
+    fail(T.errBadLink);
     return;
   }
 
@@ -375,12 +455,14 @@
       channels.appendChild(a);
     }
 
+    // With the lender's phone, the caller opens Messages straight away (one tap
+    // to Send); the panel stays behind as the way back and for other channels.
+    let direct = null;
     if (/^[+0-9][0-9 ]{7,}$/.test(c)) {
       const digits = c.replace(/[^0-9+]/g, "");
-      channelButton(T.sms, isIOS ? `sms:${digits}&body=${encoded}` : `sms:${digits}?body=${encoded}`);
+      direct = isIOS ? `sms:${digits}&body=${encoded}` : `sms:${digits}?body=${encoded}`;
+      channelButton(T.sms, direct);
       channelButton(T.whatsapp, `https://wa.me/${digits.replace("+", "")}?text=${encoded}`);
-    } else if (c.includes("@")) {
-      channelButton(T.mail, `mailto:${c}?body=${encoded}`);
     }
 
     $("btn-copy").onclick = async () => {
@@ -399,11 +481,16 @@
 
     $("panel").hidden = false;
     $("panel").scrollIntoView({ behavior: "smooth" });
+    return direct;
   }
 
-  $("btn-ack").onclick = () => showPanel("ack");
-  $("btn-nack").onclick = () => showPanel("nack");
-})();
+  function answer(action) {
+    const direct = showPanel(action);
+    if (direct) location.href = direct;
+  }
+  $("btn-ack").onclick = () => answer("ack");
+  $("btn-nack").onclick = () => answer("nack");
+})().catch(lendoutStuck);
 </script>
 </body>
 </html>
